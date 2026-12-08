@@ -1,0 +1,274 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+
+local GUN_LIST = {
+	"AK47",
+	"AWM",
+	"Beretta",
+	"Deagle",
+	"Glock",
+	"HK416",
+	"KrissVector",
+	"M249",
+	"MP5",
+	"SPAS-12"
+}
+
+local CONFIG = {
+	Debug = true,
+	AmmoValue = 999999,
+	FireInterval = 0.03,
+	AttemptsPerBurst = 2,
+	SpamMode = "HOLD",
+	RefillToolValues = true,
+	WallbangEnabled = true,
+	WallMaxSize = 200
+}
+
+local function logInfo(msg)
+	if CONFIG.Debug then
+		print("[GunWallbang] " .. tostring(msg))
+	end
+end
+
+local function unlockTable(tbl)
+	if type(tbl) ~= "table" then return end
+	if type(setreadonly) == "function" then
+		pcall(setreadonly, tbl, false)
+	end
+end
+
+local function patchGunConfigTable(tbl, label)
+	if type(tbl) ~= "table" then return false end
+	local changed = false
+
+	unlockTable(tbl)
+
+	if type(tbl.reloadable) == "table" then
+		unlockTable(tbl.reloadable)
+		pcall(function()
+			if type(tbl.reloadable.ammo) == "number" then
+				tbl.reloadable.ammo = CONFIG.AmmoValue
+				changed = true
+			end
+			if type(tbl.reloadable.time) == "table" then
+				unlockTable(tbl.reloadable.time)
+				tbl.reloadable.time.tactical = 0
+				tbl.reloadable.time.combat = 0
+				changed = true
+			elseif type(tbl.reloadable.time) == "number" then
+				tbl.reloadable.time = 0
+				changed = true
+			end
+		end)
+	end
+
+	if type(tbl.shootable) == "table" then
+		unlockTable(tbl.shootable)
+		pcall(function()
+			tbl.shootable.auto = true
+			if type(tbl.shootable.rate) == "number" then
+				tbl.shootable.rate = CONFIG.FireInterval
+			end
+			if type(tbl.shootable.attempts) == "number" then
+				tbl.shootable.attempts = CONFIG.AttemptsPerBurst
+			end
+			if CONFIG.WallbangEnabled then
+				tbl.shootable.wallbang = true
+				tbl.shootable.can_penetrate = true
+				tbl.shootable.penetration = 999
+				tbl.shootable.penetration_depth = 999
+				tbl.shootable.pierce = 999
+			end
+			changed = true
+		end)
+	end
+
+	if type(tbl.recoilable) == "table" then
+		unlockTable(tbl.recoilable)
+		pcall(function()
+			tbl.recoilable.min = Vector3.zero
+			tbl.recoilable.max = Vector3.zero
+			if type(tbl.recoilable.value) == "number" then
+				tbl.recoilable.value = 0
+			end
+			changed = true
+		end)
+	end
+
+	if changed then
+		logInfo("Patched: " .. tostring(label or tbl.display_name or "Gun"))
+	end
+	return changed
+end
+
+local gunsFolder = ReplicatedStorage:FindFirstChild("Configs")
+	and ReplicatedStorage.Configs:FindFirstChild("Tools")
+	and ReplicatedStorage.Configs.Tools:FindFirstChild("Guns")
+
+if gunsFolder then
+	for _, gunName in ipairs(GUN_LIST) do
+		local mod = gunsFolder:FindFirstChild(gunName)
+		if mod and mod:IsA("ModuleScript") then
+			local ok, res = pcall(require, mod)
+			if ok and type(res) == "table" then
+				patchGunConfigTable(res, gunName)
+			end
+		end
+	end
+end
+
+if type(getgc) == "function" then
+	local gcOk, gcList = pcall(getgc, true)
+	if gcOk and type(gcList) == "table" then
+		for _, obj in ipairs(gcList) do
+			if type(obj) == "table" and rawget(obj, "reloadable") and rawget(obj, "shootable") then
+				patchGunConfigTable(obj, rawget(obj, "display_name") or "GC_Gun")
+			end
+		end
+	end
+end
+
+local function isWallCandidate(part)
+	if not (part and part:IsA("BasePart")) then return false end
+	if not part.CanCollide then return false end
+
+	local model = part:FindFirstAncestorOfClass("Model")
+	if model and model:FindFirstChildOfClass("Humanoid") then
+		return false
+	end
+
+	local sz = part.Size
+	local maxDim = math.max(sz.X, sz.Y, sz.Z)
+	return maxDim > 0 and maxDim <= CONFIG.WallMaxSize
+end
+
+local function collectWallParts()
+	local list = {}
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if isWallCandidate(obj) then
+			table.insert(list, obj)
+		end
+	end
+	return list
+end
+
+if CONFIG.WallbangEnabled and type(hookmetamethod) == "function" then
+	local wallParts = collectWallParts()
+	local lastRefresh = os.clock()
+
+	local function getWallsCached()
+		if os.clock() - lastRefresh > 5 then
+			wallParts = collectWallParts()
+			lastRefresh = os.clock()
+		end
+		return wallParts
+	end
+
+	local oldNamecall
+	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+		local method = getnamecallmethod()
+		if self == Workspace and CONFIG.WallbangEnabled then
+			if method == "Raycast" then
+				local args = { ... }
+				local params = args[3]
+				if typeof(params) == "RaycastParams" then
+					local walls = getWallsCached()
+					local currentIgnore = params.FilterDescendantsInstances or {}
+					local merged = table.create(#currentIgnore + #walls)
+					for _, item in ipairs(currentIgnore) do
+						table.insert(merged, item)
+					end
+					for _, w in ipairs(walls) do
+						table.insert(merged, w)
+					end
+					params.FilterDescendantsInstances = merged
+					params.FilterType = Enum.RaycastFilterType.Exclude
+				end
+			elseif method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" then
+				local args = { ... }
+				local ignoreList = args[2]
+				if type(ignoreList) == "table" then
+					local walls = getWallsCached()
+					for _, w in ipairs(walls) do
+						table.insert(ignoreList, w)
+					end
+				end
+			end
+		end
+		return oldNamecall(self, ...)
+	end)
+
+	logInfo("Wallbang raycast hook aktif. Jumlah part dinding terdeteksi: " .. tostring(#wallParts))
+end
+
+local function refillEquippedToolAmmo(tool)
+	if not CONFIG.RefillToolValues or not tool then return end
+
+	for _, desc in ipairs(tool:GetDescendants()) do
+		if desc:IsA("IntValue") or desc:IsA("NumberValue") then
+			local lowerName = string.lower(desc.Name)
+			if string.find(lowerName, "ammo") or string.find(lowerName, "mag") or string.find(lowerName, "clip") then
+				pcall(function()
+					desc.Value = CONFIG.AmmoValue
+				end)
+			end
+		end
+	end
+
+	for attrName, attrVal in pairs(tool:GetAttributes()) do
+		local lowerAttr = string.lower(attrName)
+		if type(attrVal) == "number" and (string.find(lowerAttr, "ammo") or string.find(lowerAttr, "mag") or string.find(lowerAttr, "clip")) then
+			pcall(function()
+				tool:SetAttribute(attrName, CONFIG.AmmoValue)
+			end)
+		end
+	end
+end
+
+local isHoldingFire = false
+
+UserInputService.InputBegan:Connect(function(input, gp)
+	if gp then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		isHoldingFire = true
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		isHoldingFire = false
+	end
+end)
+
+local lastFireTick = 0
+
+RunService.Heartbeat:Connect(function()
+	local char = LocalPlayer.Character
+	if not char then return end
+
+	local equippedTool = char:FindFirstChildOfClass("Tool")
+	if not equippedTool then return end
+
+	refillEquippedToolAmmo(equippedTool)
+
+	local shouldFire = (CONFIG.SpamMode == "ALWAYS") or (CONFIG.SpamMode == "HOLD" and isHoldingFire)
+	if not shouldFire then return end
+
+	local now = os.clock()
+	if now - lastFireTick >= CONFIG.FireInterval then
+		lastFireTick = now
+		for _ = 1, CONFIG.AttemptsPerBurst do
+			pcall(function()
+				equippedTool:Activate()
+			end)
+		end
+	end
+end)
