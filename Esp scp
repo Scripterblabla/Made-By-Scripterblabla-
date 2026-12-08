@@ -1,0 +1,289 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CollectionService = game:GetService("CollectionService")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+local CONFIG = {
+	Enabled = true,
+	MaxDistance = 1200,
+	ShowHighlight = true,
+	ShowLabel = true,
+	ShowPlayers = true,
+	ShowNPCs = true,
+	ShowHostile = true,
+	ShowSafe = true,
+	ShowTools = false,
+	RefreshInterval = 0.75,
+	Colors = {
+		Hostile = Color3.fromRGB(255, 45, 45),
+		AnomalyNpc = Color3.fromRGB(255, 80, 180),
+		Npc = Color3.fromRGB(255, 190, 50),
+		Safe = Color3.fromRGB(70, 220, 120),
+		Escaped = Color3.fromRGB(120, 180, 255),
+		Player = Color3.fromRGB(255, 255, 255),
+		Tool = Color3.fromRGB(90, 220, 255)
+	}
+}
+
+local TagsConfig = {
+	tool = "Tool",
+	safe = "Safe",
+	hostile = "Hostile",
+	escaped = "Escaped",
+	npc = "Npc",
+	anomaly_npc = "AnomalyNpc"
+}
+
+pcall(function()
+	local mod = ReplicatedStorage:FindFirstChild("Configs")
+		and ReplicatedStorage.Configs:FindFirstChild("Tags")
+	if mod and mod:IsA("ModuleScript") then
+		local loaded = require(mod)
+		if type(loaded) == "table" then
+			for k, v in pairs(loaded) do
+				if type(v) == "string" then
+					TagsConfig[k] = v
+				end
+			end
+		end
+	end
+end)
+
+local ESPFolder = Instance.new("Folder")
+ESPFolder.Name = "_ESP_Visuals"
+ESPFolder.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local Tracked = {}
+
+local function getCharacterModel(obj)
+	if not obj then return nil end
+	if obj:IsA("Model") and obj:FindFirstChildOfClass("Humanoid") then
+		return obj
+	end
+	if obj:IsA("BasePart") then
+		local model = obj:FindFirstAncestorOfClass("Model")
+		if model and model:FindFirstChildOfClass("Humanoid") then
+			return model
+		end
+	end
+	return nil
+end
+
+local function getAnchorPart(target)
+	if target:IsA("Model") then
+		return target:FindFirstChild("HumanoidRootPart")
+			or target:FindFirstChild("Head")
+			or target.PrimaryPart
+			or target:FindFirstChildWhichIsA("BasePart", true)
+	elseif target:IsA("BasePart") then
+		return target
+	elseif target:IsA("Tool") then
+		return target:FindFirstChild("Handle") or target:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return nil
+end
+
+local function resolveClassification(instance)
+	if instance == LocalPlayer.Character then
+		return nil
+	end
+
+	if CONFIG.ShowHostile and CollectionService:HasTag(instance, TagsConfig.hostile) then
+		return CONFIG.Colors.Hostile, TagsConfig.hostile
+	end
+	if CONFIG.ShowNPCs and CollectionService:HasTag(instance, TagsConfig.anomaly_npc) then
+		return CONFIG.Colors.AnomalyNpc, TagsConfig.anomaly_npc
+	end
+	if CONFIG.ShowSafe and CollectionService:HasTag(instance, TagsConfig.safe) then
+		return CONFIG.Colors.Safe, TagsConfig.safe
+	end
+	if CollectionService:HasTag(instance, TagsConfig.escaped) then
+		return CONFIG.Colors.Escaped, TagsConfig.escaped
+	end
+	if CONFIG.ShowNPCs and CollectionService:HasTag(instance, TagsConfig.npc) then
+		return CONFIG.Colors.Npc, TagsConfig.npc
+	end
+	if CONFIG.ShowTools and CollectionService:HasTag(instance, TagsConfig.tool) then
+		return CONFIG.Colors.Tool, TagsConfig.tool
+	end
+
+	local model = getCharacterModel(instance)
+	if model and model ~= LocalPlayer.Character then
+		local plr = Players:GetPlayerFromCharacter(model)
+		if plr and CONFIG.ShowPlayers then
+			return CONFIG.Colors.Player, "Player"
+		elseif not plr and CONFIG.ShowNPCs then
+			return CONFIG.Colors.Npc, "NPC"
+		end
+	end
+
+	return nil
+end
+
+local function removeESP(target)
+	local data = Tracked[target]
+	if not data then return end
+	if data.Highlight then pcall(function() data.Highlight:Destroy() end) end
+	if data.Billboard then pcall(function() data.Billboard:Destroy() end) end
+	Tracked[target] = nil
+end
+
+local function clearAllESP()
+	for target in pairs(Tracked) do
+		removeESP(target)
+	end
+end
+
+local function createESP(target, color, tagLabel)
+	if Tracked[target] then return end
+	local anchor = getAnchorPart(target)
+	if not anchor then return end
+
+	local hl = nil
+	if CONFIG.ShowHighlight and target:IsA("Model") then
+		hl = Instance.new("Highlight")
+		hl.Name = "ESPHighlight"
+		hl.Adornee = target
+		hl.FillColor = color
+		hl.OutlineColor = color
+		hl.FillTransparency = 0.65
+		hl.OutlineTransparency = 0.1
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Parent = ESPFolder
+	end
+
+	local billboard = nil
+	local textLabel = nil
+	if CONFIG.ShowLabel then
+		billboard = Instance.new("BillboardGui")
+		billboard.Name = "ESPLabel"
+		billboard.Adornee = anchor
+		billboard.Size = UDim2.fromOffset(160, 36)
+		billboard.StudsOffset = Vector3.new(0, 2.8, 0)
+		billboard.AlwaysOnTop = true
+		billboard.Parent = ESPFolder
+
+		textLabel = Instance.new("TextLabel")
+		textLabel.Size = UDim2.fromScale(1, 1)
+		textLabel.BackgroundTransparency = 1
+		textLabel.TextColor3 = color
+		textLabel.TextStrokeTransparency = 0.25
+		textLabel.TextScaled = true
+		textLabel.Font = Enum.Font.GothamBold
+		textLabel.Parent = billboard
+	end
+
+	Tracked[target] = {
+		Highlight = hl,
+		Billboard = billboard,
+		TextLabel = textLabel,
+		Color = color,
+		TagLabel = tagLabel,
+		Anchor = anchor
+	}
+end
+
+local function scanTargets()
+	if not CONFIG.Enabled then
+		clearAllESP()
+		return
+	end
+
+	local validSet = {}
+
+	local tagList = {
+		TagsConfig.hostile,
+		TagsConfig.anomaly_npc,
+		TagsConfig.safe,
+		TagsConfig.escaped,
+		TagsConfig.npc
+	}
+	if CONFIG.ShowTools then
+		table.insert(tagList, TagsConfig.tool)
+	end
+
+	for _, tagName in ipairs(tagList) do
+		for _, taggedObj in ipairs(CollectionService:GetTagged(tagName)) do
+			local model = getCharacterModel(taggedObj) or taggedObj
+			local color, label = resolveClassification(model)
+			if color then
+				validSet[model] = true
+				if not Tracked[model] then
+					createESP(model, color, label)
+				end
+			end
+		end
+	end
+
+	if CONFIG.ShowPlayers then
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= LocalPlayer and plr.Character then
+				local color, label = resolveClassification(plr.Character)
+				if color then
+					validSet[plr.Character] = true
+					if not Tracked[plr.Character] then
+						createESP(plr.Character, color, label)
+					end
+				end
+			end
+		end
+	end
+
+	for existingTarget in pairs(Tracked) do
+		if not validSet[existingTarget] or not existingTarget.Parent then
+			removeESP(existingTarget)
+		end
+	end
+end
+
+RunService.RenderStepped:Connect(function()
+	if not CONFIG.Enabled then return end
+	local camPos = Camera and Camera.CFrame.Position
+	if not camPos then return end
+
+	for target, data in pairs(Tracked) do
+		local anchor = data.Anchor
+		if not (target.Parent and anchor and anchor.Parent) then
+			removeESP(target)
+		else
+			local dist = (anchor.Position - camPos).Magnitude
+			local inRange = dist <= CONFIG.MaxDistance
+
+			if data.Highlight then
+				data.Highlight.Enabled = inRange
+			end
+			if data.Billboard and data.TextLabel then
+				data.Billboard.Enabled = inRange
+				if inRange then
+					local displayName = target:IsA("Model") and target.Name or tostring(target.Name)
+					data.TextLabel.Text = string.format("%s [%s]\n%.0fm", displayName, data.TagLabel, dist)
+				end
+			end
+		end
+	end
+end)
+
+task.spawn(function()
+	while true do
+		scanTargets()
+		task.wait(CONFIG.RefreshInterval)
+	end
+end)
+
+_G.SetESP = function(state)
+	CONFIG.Enabled = (state == true)
+	if not CONFIG.Enabled then
+		clearAllESP()
+	else
+		scanTargets()
+	end
+end
+
+_G.ToggleESP = function()
+	_G.SetESP(not CONFIG.Enabled)
+	return CONFIG.Enabled
+end
