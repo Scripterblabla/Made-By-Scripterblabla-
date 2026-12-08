@@ -1,0 +1,102 @@
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+
+local CONFIG = {
+	Debug = true,
+	WallTransparency = 0.75,
+	MinPartSize = 4,
+	MaxPartSize = 400,
+	KeepUpdated = true
+}
+
+local ModifiedParts = {}
+
+local function isCharacterOrPlayerPart(part)
+	local model = part:FindFirstAncestorOfClass("Model")
+	if model then
+		if model:FindFirstChildOfClass("Humanoid") then
+			return true
+		end
+		if Players:GetPlayerFromCharacter(model) then
+			return true
+		end
+	end
+	if part:IsDescendantOf(Workspace.CurrentCamera) then
+		return true
+	end
+	return false
+end
+
+local function isWallLikePart(part)
+	if not (part and part:IsA("BasePart")) then
+		return false
+	end
+	if isCharacterOrPlayerPart(part) then
+		return false
+	end
+
+	local sz = part.Size
+	local maxAxis = math.max(sz.X, sz.Y, sz.Z)
+	local minAxis = math.min(sz.X, sz.Y, sz.Z)
+
+	if maxAxis < CONFIG.MinPartSize or maxAxis > CONFIG.MaxPartSize then
+		return false
+	end
+
+	if part.Transparency >= 0.9 then
+		return false
+	end
+
+	return part.CanCollide == true or minAxis <= 2
+end
+
+local function applyWallTransparency(part)
+	if not isWallLikePart(part) then
+		return
+	end
+
+	pcall(function()
+		if not ModifiedParts[part] then
+			ModifiedParts[part] = part.LocalTransparencyModifier
+		end
+		part.LocalTransparencyModifier = CONFIG.WallTransparency
+	end)
+end
+
+local function restoreWalls()
+	for part, origModifier in pairs(ModifiedParts) do
+		pcall(function()
+			if part and part.Parent then
+				part.LocalTransparencyModifier = origModifier or 0
+			end
+		end)
+	end
+	table.clear(ModifiedParts)
+	if CONFIG.Debug then
+		print("[WallTrans] Semua dinding dikembalikan ke kondisi awal.")
+	end
+end
+
+local count = 0
+for _, desc in ipairs(Workspace:GetDescendants()) do
+	if isWallLikePart(desc) then
+		applyWallTransparency(desc)
+		count += 1
+	end
+end
+
+if CONFIG.Debug then
+	print("[WallTrans] Aktif. Part dinding yang dibuat transparan: " .. tostring(count))
+end
+
+if CONFIG.KeepUpdated then
+	Workspace.DescendantAdded:Connect(function(desc)
+		if desc:IsA("BasePart") then
+			task.defer(function()
+				applyWallTransparency(desc)
+			end)
+		end
+	end)
+end
+
+_G.RestoreWalls = restoreWalls
